@@ -21,9 +21,6 @@ WebViewJavascriptBridge is not defined 的处理方案.
 
 [YouTube video is here](https://www.youtube.com/channel/UCejg0KqpAvoEem4v5y1QbpA/videos).
 
-Usage 
------
-
 ## JitPack.io
 
 I strongly recommend https://jitpack.io
@@ -37,136 +34,113 @@ dependencies {
 }
 ```
 
-1) Instantiate bridge with a WebView in Kotlin:
-```Kotlin
-  @SuppressLint("SetJavaScriptEnabled")
-    private fun setupView(){
-        val buttonSync = findViewById<Button>(R.id.buttonSync)
-        val buttonAsync = findViewById<Button>(R.id.buttonAsync)
-        mWebView = findViewById(R.id.webView)
-        setAllowUniversalAccessFromFileURLs(mWebView!!)
-        buttonSync.setOnClickListener(this)
-        buttonAsync.setOnClickListener(this)
-        bridge = WebViewJavascriptBridge(_context = this,_webView = mWebView )
+## Usage
 
-        bridge?.consolePipe = object : ConsolePipe {
-            override fun post(string : String){
-                println("33333")
-                println(string)
-            }
-        }
-        bridge?.register("DeviceLoadJavascriptSuccess",object : Handler {
-            override fun handler(map: HashMap<String, Any>?, callback: Callback) {
-                println("Next line is javascript data->>>")
-//                println(map)
-                val result = HashMap<String, Any>()
-                result["result"] = "Android"
-                callback.call(result)
-            }
-        })
-        mWebView!!.webViewClient = webClient
-        // Loading html in local ，This way maybe meet cross domain. So You should not forget to set
-        // /*...setAllowUniversalAccessFromFileURLs... */
-        // If you loading remote web server,That can be ignored.
-        mWebView!!.loadUrl("file:///android_asset/Demo.html")
+Keep a strong reference to the bridge, create it **before** loading the page, and inject the bridge script in `onPageStarted`.
 
+```kotlin
+class MainActivity : AppCompatActivity() {
+    private var webView: WebView? = null
+    private var bridge: WebViewJavascriptBridge? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        setupBridge()
+        loadDemoPage()
     }
 
-    private val webClient = object : WebViewClient() {
-        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-            println("shouldOverrideUrlLoading")
-            return false
+    private fun setupBridge() {
+        val webView = findViewById<WebView>(R.id.webView)
+        this.webView = webView
+
+        val hookConsole = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val bridge = WebViewJavascriptBridge(webView, isHookConsole = hookConsole)
+        this.bridge = bridge
+
+        // Native receives JS console.log / info / warn / error.
+        // `level` is "log", "info", "warn" or "error".
+        bridge.consolePipe = ConsolePipe { level, message ->
+            println("[$level] $message")
         }
-        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-            println("onPageStarted")
-            bridge?.injectJavascript()
+
+        // JS calls this handler through bridge.callHandler(...)
+        bridge.register("DeviceLoadJavascriptSuccess") { _, callback ->
+            val result = HashMap<String, Any>()
+            result["result"] = "Android"
+            callback.call(result)
         }
-        override fun onPageFinished(view: WebView?, url: String?) {
-            println("onPageFinished")
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                bridge.injectJavascript()
+            }
         }
     }
+
+    private fun loadDemoPage() {
+        webView?.loadUrl("file:///android_asset/Demo.html")
+    }
+
+    override fun onDestroy() {
+        bridge?.reset()
+        super.onDestroy()
+    }
+}
 ```
-2) In Kotlin, and call a Javascript Sync/Async function:
-```Kotlin
-  override fun onClick(v: View?){
-        when(v?.id){
-            R.id.buttonSync -> {
-                val data = java.util.HashMap<String, Any>()
-                data["AndroidKey00"] = "AndroidValue00"
-                //call js Sync function
-                bridge?.call("GetToken", data, object : Callback {
-                    override fun call(map: HashMap<String, Any>?){
-                        println("Next line is javascript data->>>")
-                        println(map)
-                    }
-                })
-            }
-            R.id.buttonAsync ->{
-                val data = java.util.HashMap<String, Any>()
-                data["AndroidKey01"] = "AndroidValue01"
-                //call js Async function
-                bridge?.call("AsyncCall", data, object : Callback {
-                    override fun call(map: HashMap<String, Any>?){
-                        println("Next line is javascript data->>>")
-                        println(map)
-                    }
-                })
-            }
-        }
-    }
+
+### Native calls JavaScript
+
+`call(handlerName, data, callback)` works for both sync and async JS handlers. The callback is invoked when JS calls `responseCallback`.
+
+```kotlin
+val data = hashMapOf<String, Any>("AndroidKey" to "AndroidValue")
+
+bridge?.call("GetToken", data) { responseData ->
+    println(responseData)
+}
+
+bridge?.call("AsyncCall", data) { responseData ->
+    println(responseData)
+}
 ```
-3) In javascript file or typescript and html file like :
-	
+
+### JavaScript
+
+Call `injectJavascript()` after the page starts. Then use `window.WebViewJavascriptBridge`.
+
 ```javascript
-<div id="SDBridge"> web content </div>
-<script>
-    // Give webview 1.5s to load other javascript files.
-    setTimeout(()=>{
-        console.log("Javascript: Hello World.");
-        const bridge = window.WebViewJavascriptBridge;
-        // JS tries to call the native method to judge whether it has been loaded successfully and let itself know whether its user is in android app or IOS app
-        bridge.callHandler('DeviceLoadJavascriptSuccess', {key: 'JSValue'}, function(response) {
-            let result = response.result
-            if (result === "iOS") {
-                console.log("Javascript was loaded by IOS and successfully loaded.");
-                document.getElementById("SDBridge").innerText = "Javascript was loaded by IOS and successfully loaded.";
-                window.iOSLoadJSSuccess = true;
-            } else if (result === "Android") {
-                console.log("Javascript was loaded by Android and successfully loaded.");
-                document.getElementById("SDBridge").innerText = "Javascript was loaded by Android and successfully loaded.";
-                window.AndroidLoadJSSuccess = true;
-        }
-        });
-        // JS register method is called by native
-        bridge.registerHandler('GetToken', function(data, responseCallback) {
-            console.log(data);
-            document.getElementById("SDBridge").innerText = "JS get native data:" + JSON.stringify(data);
-            let result = {token: "I am javascript's token"}
-            //JS gets the data and returns it to the native
-            responseCallback(result)
-        });
-        bridge.registerHandler('AsyncCall', function(data, responseCallback) {
-            console.log(data);
-            document.getElementById("SDBridge").innerText = "JS get native data:" + JSON.stringify(data);
-            // Call await function must with  (async () => {})();
-            (async () => {
-                const callback = await generatorLogNumber(1);
-                let result = {token: callback};
-                responseCallback(result);
-            })();
-        });
-        
-        function generatorLogNumber(n){
-            return new Promise(res => {
-                setTimeout(() => {
-                    res("Javascript async/await callback Ok");
-                    }, 1000);
-        })
-    }
-},1500);
+const bridge = window.WebViewJavascriptBridge;
 
-</script>
+bridge.callHandler("DeviceLoadJavascriptSuccess", { key: "JSValue" }, function (response) {
+    if (response.result === "Android") {
+        console.log("Javascript was loaded by Android.");
+    }
+});
+
+bridge.registerHandler("GetToken", function (data, responseCallback) {
+    console.log(data);
+    responseCallback({ token: "I am javascript's token" });
+});
+
+bridge.registerHandler("AsyncCall", function (data, responseCallback) {
+    console.log(data);
+    (async () => {
+        const result = await Promise.resolve("Javascript async/await callback Ok");
+        responseCallback({ token: result });
+    })();
+});
 ```
+
+### Notes
+
+- `isHookConsole` defaults to `true`. Set it to `false` if you do not need JS logs on native.
+- Create the bridge before `loadUrl`, otherwise `JavascriptInterface` will miss the current page.
+- Call `injectJavascript()` in `WebViewClient.onPageStarted`. Android does not inject the script automatically.
+- If JS reports `WebViewJavascriptBridge is not defined`, wait until the bridge object is mounted, or inject again after `onPageStarted`.
+- For local HTML with extra JS files, you may need to allow file URL access on `WebView`.
+- Call `bridge.reset()` when you need to clear pending callbacks, for example before loading a new page that should start clean.
+
 # History version update ?
 [v1.0.1](https://github.com/SDBridge/SDBridgeKotlin)
 

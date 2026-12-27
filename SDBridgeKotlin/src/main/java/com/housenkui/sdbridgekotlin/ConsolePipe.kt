@@ -1,5 +1,5 @@
 package com.housenkui.sdbridgekotlin
 
-interface ConsolePipe {
-    fun post(string: String)
+fun interface ConsolePipe {
+    fun post(level: String, message: String)
 }

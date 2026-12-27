@@ -1,157 +1,273 @@
 package com.housenkui.sdbridgekotlin
 
 import android.annotation.SuppressLint
-import android.content.Context
+import android.os.Looper
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
-import com.google.gson.Gson
-import com.google.gson.internal.LinkedTreeMap
+import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.lang.ref.WeakReference
 
-class WebViewJavascriptBridge(_context: Context?, _webView: WebView?) {
-    private var context: Context? = _context
-    private var webView: WebView? = _webView
+class WebViewJavascriptBridge(
+    webView: WebView,
+    private val isHookConsole: Boolean = true
+) {
+    private val webViewRef = WeakReference(webView)
+    private val mainHandler = android.os.Handler(Looper.getMainLooper())
     var consolePipe: ConsolePipe? = null
-    private var responseCallbacks: HashMap<String, Callback> = java.util.HashMap()
-    private var messageHandlers: HashMap<String, Handler> = java.util.HashMap()
+    private val responseCallbacks = HashMap<String, Callback>()
+    private val messageHandlers = HashMap<String, Handler>()
     private var uniqueId = 0
+
     init {
         setupBridge()
     }
-    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
-    fun setupBridge() {
-        println("setupBridge")
-        val webSettings = webView!!.settings
-        webSettings.javaScriptEnabled = true
-        // 开启js支持
-        webView!!.addJavascriptInterface(this, "normalPipe")
-        webView!!.addJavascriptInterface(this, "consolePipe")
-    }
-    @JavascriptInterface
-    fun postMessage(data: String?) {
-        flush(data)
-    }
-    @JavascriptInterface
-    fun receiveConsole(data: String?) {
-        if (consolePipe != null) {
-            consolePipe!!.post(data!!)
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupBridge() {
+        val webView = webViewRef.get() ?: return
+        webView.settings.javaScriptEnabled = true
+        webView.addJavascriptInterface(this, NORMAL_PIPE)
+        if (isHookConsole) {
+            webView.addJavascriptInterface(this, CONSOLE_PIPE)
         }
-    }
-    fun injectJavascript() {
-        val script = getFromAssets(context!!, "bridge.js")
-        webView!!.loadUrl("javascript:$script")
-        val script1 = getFromAssets(context!!, "hookConsole.js")
-        webView!!.loadUrl("javascript:$script1")
-    }
-    fun register(handlerName: String?, handler: Handler?) {
-        messageHandlers[handlerName!!] = handler!!
-    }
-    fun remove(handlerName: String?) {
-        messageHandlers.remove(handlerName!!)
-    }
-    fun call(
-        handlerName: String?,
-        data: java.util.HashMap<String, Any>?,
-        callback: Callback?
-    ) {
-        val message = java.util.HashMap<String?, Any?>()
-        message["handlerName"] = handlerName
-        if (data != null) {
-            message["data"] = data
-        }
-        if (callback != null) {
-            uniqueId += 1
-            val callbackId = "native_cb_$uniqueId"
-            responseCallbacks[callbackId] = callback
-            message["callbackId"] = callbackId
-        }
-        dispatch(message)
-    }
-    private fun flush(messageString: String?) {
-        if (messageString == null) {
-            println("Javascript give data is null")
-            return
-        }
-        val gson = Gson()
-        val message = gson.fromJson(
-            messageString,
-            java.util.HashMap::class.java
-        )
-        val responseId = message["responseId"] as String?
-        if (responseId != null) {
-            val callback = responseCallbacks[responseId]
-            val responseData = message["responseData"] as LinkedTreeMap<String, Any>
-            val response = HashMap<String, Any>()
-            for ((key, value) in responseData) {
-                response[key] = value
-            }
-            callback!!.call(response)
-            responseCallbacks.remove(responseId)
-        } else {
-            val callback: Callback
-            val callbackID = message["callbackId"] as String?
-            if (callbackID != null) {
-                callback = object : Callback {
-                    override fun call(map: HashMap<String, Any>?) {
-                        val msg: java.util.HashMap<String?, Any?> = java.util.HashMap<String?, Any?>()
-                        msg["responseId"] = callbackID
-                        msg["responseData"] = map
-                        dispatch(msg)
-                    }
-                }
-            } else {
-                callback = object : Callback {
-                    override fun call(map: HashMap<String, Any>?) {
-                        println("no logic")
-                    }
-                }
-            }
-            val handlerName = message["handlerName"] as String?
-            val handler = messageHandlers[handlerName!!]
-            if (handler == null) {
-                val error = String.format(
-                    "NoHandlerException, No handler for message from JS:%s",
-                    handlerName
-                )
-                println(error)
-                return
-            }
-            val treeMap = message["data"] as LinkedTreeMap<String, Any>
-            val response = HashMap<String, Any>()
-            for ((key, value) in treeMap) {
-                response[key] = value
-            }
-            handler.handler(response, callback)
-        }
-    }
-    private fun dispatch(message: java.util.HashMap<String?, Any?>) {
-        val jsonObject = JSONObject(message)
-        var messageString = jsonObject.toString()
-        messageString = messageString.replace("\\", "\\\\")
-        messageString = messageString.replace("\"", "\\\"")
-        messageString = messageString.replace("\'", "\\\'")
-        messageString = messageString.replace("\n", "\\n")
-        messageString = messageString.replace("\r", "\\r")
-        messageString = messageString.replace("\u000C", "\\u000C")
-        messageString = messageString.replace("\u2028", "\\u2028")
-        messageString = messageString.replace("\u2029", "\\u2029")
-        val javascriptCommand = String.format("WebViewJavascriptBridge.handleMessageFromNative('%s');", messageString)
-        webView!!.post { webView!!.evaluateJavascript(javascriptCommand, null) }
     }
 
-    private fun getFromAssets(context: Context, fileName: String): String? {
-        try {
-            val inputReader = InputStreamReader(context.resources.assets.open(fileName))
-            val bufReader = BufferedReader(inputReader)
-            var line: String?
-            var result: String? = ""
-            while (bufReader.readLine().also { line = it } != null) result += line
-            return result
-        } catch (e: Exception) {
-            e.printStackTrace()
+    @JavascriptInterface
+    fun postMessage(data: String?) {
+        runOnMain { flush(data) }
+    }
+
+    @JavascriptInterface
+    fun receiveConsole(data: String?) {
+        if (!isHookConsole || data == null) {
+            return
         }
-        return ""
+        val payload = parseConsolePayload(data)
+        runOnMain {
+            consolePipe?.post(payload.first, payload.second)
+        }
+    }
+
+    fun injectJavascript() {
+        runOnMain {
+            val webView = webViewRef.get() ?: return@runOnMain
+            val bridgeScript = readAsset(webView, "bridge.js") ?: return@runOnMain
+            webView.evaluateJavascript(bridgeScript, null)
+            if (isHookConsole) {
+                val hookScript = readAsset(webView, "hookConsole.js") ?: return@runOnMain
+                webView.evaluateJavascript(hookScript, null)
+            }
+        }
+    }
+
+    fun register(handlerName: String, handler: Handler) {
+        runOnMain {
+            messageHandlers[handlerName] = handler
+        }
+    }
+
+    fun remove(handlerName: String) {
+        runOnMain {
+            messageHandlers.remove(handlerName)
+        }
+    }
+
+    fun reset() {
+        runOnMain {
+            responseCallbacks.clear()
+            uniqueId = 0
+        }
+    }
+
+    fun call(
+        handlerName: String,
+        data: HashMap<String, Any>? = null,
+        callback: Callback? = null
+    ) {
+        runOnMain {
+            val message = HashMap<String, Any?>()
+            message["handlerName"] = handlerName
+            if (data != null) {
+                message["data"] = data
+            }
+            if (callback != null) {
+                uniqueId += 1
+                val callbackId = "native_cb_$uniqueId"
+                responseCallbacks[callbackId] = callback
+                message["callbackId"] = callbackId
+            }
+            dispatch(message)
+        }
+    }
+
+    private fun flush(messageString: String?) {
+        if (messageString == null) {
+            return
+        }
+        val message = try {
+            jsonObjectToMap(JSONObject(messageString))
+        } catch (_: Exception) {
+            return
+        }
+        val responseId = message["responseId"] as? String
+        if (responseId != null) {
+            val callback = responseCallbacks.remove(responseId) ?: return
+            callback.call(mapFromAny(message["responseData"]))
+            return
+        }
+
+        val callbackId = message["callbackId"] as? String
+        val callback = if (callbackId != null) {
+            Callback { responseData ->
+                val response = HashMap<String, Any?>()
+                response["responseId"] = callbackId
+                response["responseData"] = responseData
+                dispatch(response)
+            }
+        } else {
+            Callback { }
+        }
+
+        val handlerName = message["handlerName"] as? String
+        if (handlerName == null) {
+            callback.call(null)
+            return
+        }
+        val handler = messageHandlers[handlerName]
+        if (handler == null) {
+            callback.call(null)
+            return
+        }
+        handler.handler(mapFromAny(message["data"]), callback)
+    }
+
+    private fun dispatch(message: HashMap<String, Any?>) {
+        val webView = webViewRef.get()
+        if (webView == null) {
+            failPendingCallback(message["callbackId"] as? String)
+            return
+        }
+        val json = try {
+            mapToJsonObject(message).toString()
+        } catch (_: Exception) {
+            failPendingCallback(message["callbackId"] as? String)
+            return
+        }
+        val command = "WebViewJavascriptBridge.handleMessageFromNative(${javaScriptStringLiteral(json)});"
+        webView.evaluateJavascript(command, null)
+    }
+
+    private fun failPendingCallback(callbackId: String?) {
+        if (callbackId == null) {
+            return
+        }
+        val callback = responseCallbacks.remove(callbackId) ?: return
+        callback.call(null)
+    }
+
+    private fun parseConsolePayload(data: String): Pair<String, String> {
+        return try {
+            val json = JSONObject(data)
+            val level = json.optString("level", "log").ifEmpty { "log" }
+            val message = json.optString("message", data)
+            Pair(level, message)
+        } catch (_: Exception) {
+            Pair("log", data)
+        }
+    }
+
+    private fun jsonObjectToMap(jsonObject: JSONObject): HashMap<String, Any> {
+        val map = HashMap<String, Any>()
+        val keys = jsonObject.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = unwrapJsonValue(jsonObject.get(key)) ?: continue
+            map[key] = value
+        }
+        return map
+    }
+
+    private fun jsonArrayToList(jsonArray: JSONArray): ArrayList<Any> {
+        val list = ArrayList<Any>()
+        for (index in 0 until jsonArray.length()) {
+            val value = unwrapJsonValue(jsonArray.get(index)) ?: continue
+            list.add(value)
+        }
+        return list
+    }
+
+    private fun unwrapJsonValue(value: Any?): Any? {
+        return when (value) {
+            null, JSONObject.NULL -> null
+            is JSONObject -> jsonObjectToMap(value)
+            is JSONArray -> jsonArrayToList(value)
+            else -> value
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun mapFromAny(value: Any?): HashMap<String, Any>? {
+        return value as? HashMap<String, Any>
+    }
+
+    private fun mapToJsonObject(map: Map<*, *>): JSONObject {
+        val jsonObject = JSONObject()
+        for ((key, value) in map) {
+            if (key != null) {
+                jsonObject.put(key.toString(), wrapJsonValue(value))
+            }
+        }
+        return jsonObject
+    }
+
+    private fun wrapJsonValue(value: Any?): Any {
+        return when (value) {
+            null -> JSONObject.NULL
+            is Map<*, *> -> mapToJsonObject(value)
+            is Collection<*> -> {
+                val jsonArray = JSONArray()
+                for (item in value) {
+                    jsonArray.put(wrapJsonValue(item))
+                }
+                jsonArray
+            }
+            is Array<*> -> {
+                val jsonArray = JSONArray()
+                for (item in value) {
+                    jsonArray.put(wrapJsonValue(item))
+                }
+                jsonArray
+            }
+            is Boolean, is Number, is String -> value
+            else -> value.toString()
+        }
+    }
+
+    private fun javaScriptStringLiteral(string: String): String {
+        return JSONObject.quote(string)
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+    }
+
+    private fun readAsset(webView: WebView, fileName: String): String? {
+        return try {
+            webView.context.assets.open(fileName).bufferedReader().use { it.readText() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
+    companion object {
+        private const val NORMAL_PIPE = "normalPipe"
+        private const val CONSOLE_PIPE = "consolePipe"
     }
 }

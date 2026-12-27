@@ -1,117 +1,84 @@
 package com.housenkui.sdbridgekotlin
 
-import android.annotation.SuppressLint
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
-import androidx.appcompat.app.AppCompatActivity
 import android.os.Bundle
-import android.view.View
-import android.webkit.WebResourceRequest
+import android.util.Log
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
-import java.lang.reflect.InvocationTargetException
+import androidx.appcompat.app.AppCompatActivity
 
-class MainActivity : AppCompatActivity() , View.OnClickListener{
-    private var mWebView: WebView? = null
+class MainActivity : AppCompatActivity() {
+    private var webView: WebView? = null
     private var bridge: WebViewJavascriptBridge? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-        setupView()
-    }
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun setupView(){
-        val buttonSync = findViewById<Button>(R.id.buttonSync)
-        val buttonAsync = findViewById<Button>(R.id.buttonAsync)
-        mWebView = findViewById(R.id.webView)
-        setAllowUniversalAccessFromFileURLs(mWebView!!)
-        buttonSync.setOnClickListener(this)
-        buttonAsync.setOnClickListener(this)
-        bridge = WebViewJavascriptBridge(_context = this,_webView = mWebView )
-
-        bridge?.consolePipe = object : ConsolePipe {
-            override fun post(string : String){
-                println("Next line is javascript console.log->>>")
-                println(string)
-            }
-        }
-        bridge?.register("DeviceLoadJavascriptSuccess",object : Handler {
-            override fun handler(map: HashMap<String, Any>?, callback: Callback) {
-                println("Next line is javascript data->>>")
-                println(map)
-                val result = HashMap<String, Any>()
-                result["result"] = "Android"
-                callback.call(result)
-            }
-        })
-        mWebView!!.webViewClient = webClient
-        // Loading html in local ，This way maybe meet cross domain. So You should not forget to set
-        // /*...setAllowUniversalAccessFromFileURLs... */
-        // If you loading remote web server,That can be ignored.
-        mWebView!!.loadUrl("file:///android_asset/Demo.html")
-
-//      index.html use SDBridge.js. This js file was create by webpack.
-//      mWebView!!.loadUrl("file:///android_asset/index.html")
-
-
+        setupBridge()
+        setupButtons()
+        loadDemoPage()
     }
 
-    private val webClient = object : WebViewClient() {
-        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-            println("shouldOverrideUrlLoading")
-            return false
+    private fun setupBridge() {
+        val webView = findViewById<WebView>(R.id.webView)
+        this.webView = webView
+
+        val hookConsole = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val bridge = WebViewJavascriptBridge(webView, isHookConsole = hookConsole)
+        this.bridge = bridge
+
+        bridge.consolePipe = ConsolePipe { level, message ->
+            Log.d(TAG, "[$level] $message")
         }
-        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-            println("onPageStarted")
-            bridge?.injectJavascript()
+
+        bridge.register("DeviceLoadJavascriptSuccess") { data, callback ->
+            Log.d(TAG, "JS called DeviceLoadJavascriptSuccess: $data")
+            val result = HashMap<String, Any>()
+            result["result"] = "Android"
+            callback.call(result)
         }
-        override fun onPageFinished(view: WebView?, url: String?) {
-            println("onPageFinished")
-        }
-    }
-    override fun onClick(v: View?){
-        when(v?.id){
-            R.id.buttonSync -> {
-                val data = java.util.HashMap<String, Any>()
-                data["AndroidKey00"] = "AndroidValue00"
-                //call js Sync function
-                bridge?.call("GetToken", data, object : Callback {
-                    override fun call(map: HashMap<String, Any>?){
-                        println("Next line is javascript data->>>")
-                        println(map)
-                    }
-                })
-            }
-            R.id.buttonAsync ->{
-                val data = java.util.HashMap<String, Any>()
-                data["AndroidKey01"] = "AndroidValue01"
-                //call js Async function
-                bridge?.call("AsyncCall", data, object : Callback {
-                    override fun call(map: HashMap<String, Any>?){
-                        println("Next line is javascript data->>>")
-                        println(map)
-                    }
-                })
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                bridge.injectJavascript()
             }
         }
     }
 
-    //Allow Cross Domain
-    private fun setAllowUniversalAccessFromFileURLs(webView: WebView) {
-        try {
-            val clazz: Class<*> = webView.settings.javaClass
-            val method = clazz.getMethod(
-                "setAllowUniversalAccessFromFileURLs", Boolean::class.javaPrimitiveType
-            )
-            method.invoke(webView.settings, true)
-        } catch (e: IllegalArgumentException) {
-            e.printStackTrace()
-        } catch (e: NoSuchMethodException) {
-            e.printStackTrace()
-        } catch (e: IllegalAccessException) {
-            e.printStackTrace()
-        } catch (e: InvocationTargetException) {
-            e.printStackTrace()
+    private fun setupButtons() {
+        findViewById<Button>(R.id.buttonSync).setOnClickListener {
+            val data = hashMapOf<String, Any>("AndroidKey00" to "AndroidValue00")
+            bridge?.call("GetToken", data) { responseData ->
+                Log.d(TAG, "GetToken response: $responseData")
+            }
         }
+        findViewById<Button>(R.id.buttonAsync).setOnClickListener {
+            val data = hashMapOf<String, Any>("AndroidKey01" to "AndroidValue01")
+            bridge?.call("AsyncCall", data) { responseData ->
+                Log.d(TAG, "AsyncCall response: $responseData")
+            }
+        }
+    }
+
+    private fun loadDemoPage() {
+        webView?.loadUrl("file:///android_asset/Demo.html")
+    }
+
+    override fun onDestroy() {
+        bridge?.reset()
+        webView?.apply {
+            stopLoading()
+            webViewClient = WebViewClient()
+            destroy()
+        }
+        bridge = null
+        webView = null
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "SDBridgeKotlin"
     }
 }
