@@ -30,7 +30,7 @@ repositories {
     maven { url 'https://jitpack.io' }
 }
 dependencies {
-    implementation 'com.github.SDBridge:SDBridgeKotlin:1.0.3'
+    implementation 'com.github.SDBridge:SDBridgeKotlin:1.0.5'
 }
 ```
 
@@ -153,6 +153,11 @@ bridge.registerHandler("AsyncCall", function (data, responseCallback) {
 [v1.0.3](https://github.com/SDBridge/SDBridgeKotlin)
 
 1.Optimized coding.
+
+[v1.0.5](https://github.com/SDBridge/SDBridgeKotlin)
+
+1. Fix JitPack publishing.
+2. Update Gradle and Kotlin for current Android builds.
 
 ## License
 
