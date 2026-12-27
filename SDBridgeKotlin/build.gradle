@@ -1,6 +1,7 @@
 plugins {
     id 'com.android.library'
     id 'org.jetbrains.kotlin.android'
+    id 'maven-publish'
 }
 
 group = 'com.github.SDBridge'
@@ -30,8 +31,27 @@ android {
     kotlinOptions {
         jvmTarget = '17'
     }
+    publishing {
+        singleVariant('release') {
+            withSourcesJar()
+        }
+    }
 }
 
 dependencies {
     testImplementation 'junit:junit:4.13.2'
+}
+
+publishing {
+    publications {
+        release(MavenPublication) {
+            groupId = 'com.github.SDBridge'
+            artifactId = 'SDBridgeKotlin'
+            version = project.version.toString()
+
+            afterEvaluate {
+                from components.release
+            }
+        }
+    }
 }
